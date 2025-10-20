@@ -1,37 +1,34 @@
 /* =========================================================================
    CLON DE FACEBOOK - LÓGICA PRINCIPAL (main.js)
-   Implementa persistencia con localStorage y Patrones de Diseño (Strategy, Observer, Facade)
+   Este archivo maneja la persistencia (localStorage) y aplica 
+   Patrones de Diseño: Strategy (Visibilidad), Observer (Notificaciones) y Facade (Feed).
    ========================================================================= */
 
-/* =========================================================================
-   PARTE IV: Implementación Técnica y Persistencia (localStorage y Hash)
-   ========================================================================= */
+/* -------------------------------------------------------------------------
+   I. CONFIGURACIÓN Y PERSISTENCIA DE DATOS
+   ------------------------------------------------------------------------- */
 
-// Función de Hashing simple
-// Se utiliza para simular el almacenamiento seguro de contraseñas.
+// Función de Hashing simple: Simula cómo se guardaría una contraseña de forma segura.
+// Toma un texto (contraseña) y genera un número único (hash) que no se puede revertir fácilmente.
 const simpleHash = (str) => {
     let hash = 0;
     if (str.length === 0) return hash.toString();
     for (let i = 0; i < str.length; i++) {
         const char = str.charCodeAt(i);
-        hash = ((hash << 5) - hash) + char; // Operación bitwise para generar el hash
-        hash |= 0; // Convierte a un entero de 32 bits (mantiene el hash en un rango definido)
+        hash = ((hash << 5) - hash) + char;
+        hash |= 0; // Convierte a entero de 32 bits
     }
     return hash.toString();
 };
 
-// Variables globales de estado
-let currentUser = null; // Objeto del usuario actualmente autenticado
-let users = [];         // Array de todos los objetos de usuario
-let posts = [];         // Array de todos los objetos de publicación
-// userGraph: Representa las amistades (bidireccionales)
-// Estructura: { userId: [friendId1, friendId2, ...] }
-let userGraph = {}; 
-// customLists: Almacena las listas personalizadas de cada usuario
-// Estructura: { userId: { listName: [friendId, ...] } }
-let customLists = {}; 
+// Variables globales de estado: Contienen toda la información de la aplicación en memoria.
+let currentUser = null; // El objeto del usuario que está actualmente logueado.
+let users = [];         // Lista de todos los usuarios registrados.
+let posts = [];         // Lista de todas las publicaciones (incluye likes, comentarios).
+let userGraph = {};     // El "Mapa de Amistades": { id_usuario: [id_amigo1, id_amigo2, ...] }
+let customLists = {};   // Listas personalizadas de cada usuario: { id_usuario: { "Familia": [id1, id2] } }
 
-// Claves de localStorage para la persistencia
+// Claves usadas para guardar/cargar la información en el navegador (localStorage).
 const LS_KEYS = {
     USERS: 'fb_clone_users',
     POSTS: 'fb_clone_posts',
@@ -39,83 +36,125 @@ const LS_KEYS = {
     CUSTOM_LISTS: 'fb_clone_custom_lists',
 };
 
-// Funciones de persistencia
+// Carga los datos guardados en el navegador (localStorage) al iniciar la app.
 const loadData = () => {
-    // Carga los datos desde localStorage o usa un array/objeto vacío si no existen
+    // 1. Cargamos primero los usuarios para que podamos resolver los nombres de los autores.
     users = JSON.parse(localStorage.getItem(LS_KEYS.USERS) || '[]');
+    // 2. Cargamos el resto de la información.
     posts = JSON.parse(localStorage.getItem(LS_KEYS.POSTS) || '[]');
     userGraph = JSON.parse(localStorage.getItem(LS_KEYS.USER_GRAPH) || '{}');
     customLists = JSON.parse(localStorage.getItem(LS_KEYS.CUSTOM_LISTS) || '{}');
 };
 
+// Guarda el estado actual de las variables globales en el navegador (localStorage).
 const saveData = () => {
-    // Guarda el estado actual de las variables globales en localStorage
     localStorage.setItem(LS_KEYS.USERS, JSON.stringify(users));
-    // Es crucial guardar los posts en su formato actual para mantener likes/comentarios
-    localStorage.setItem(LS_KEYS.POSTS, JSON.stringify(posts)); 
+    localStorage.setItem(LS_KEYS.POSTS, JSON.stringify(posts));
     localStorage.setItem(LS_KEYS.USER_GRAPH, JSON.stringify(userGraph));
     localStorage.setItem(LS_KEYS.CUSTOM_LISTS, JSON.stringify(customLists));
 };
 
-// Inicialización de datos
-const initializeData = () => {
-    loadData(); // Intenta cargar datos existentes
+// ===================================================
+// FUNCIÓN CLAVE PARA LA CORRECCIÓN DE PERSISTENCIA (Re-Hidratación)
+// Problema: localStorage guarda las clases (Post) como objetos planos, perdiendo sus métodos.
+// Solución: Esta función convierte esos objetos planos de vuelta a instancias de la clase Post.
+// ===================================================
+const rehydrateData = () => {
+    // Itera sobre el array de posts cargado y lo reemplaza con instancias de la clase Post.
+    posts = posts.map(rawPost => {
+        // Creamos la nueva instancia usando el constructor
+        const postInstance = new Post(
+            rawPost.id, 
+            rawPost.authorId, 
+            rawPost.content,
+            rawPost.type, 
+            rawPost.visibilityStrategyName, 
+            rawPost.visibilityContext
+        );
 
-    // Si no hay usuarios, inicializamos los 3 predefinidos (Requisito I)
+        // Transferimos manualmente las propiedades de estado (likes, commentsCount, etc.)
+        postInstance.likes = rawPost.likes || [];
+        postInstance.commentsCount = rawPost.commentsCount || 0;
+        postInstance.createdAt = rawPost.createdAt;
+
+        // Ajuste para Eventos: Asegura que la bandera de evento esté presente después de cargar.
+        if (postInstance.type === 'EventContent' && postInstance.content) {
+            postInstance.content.isEvent = true;
+            if (!postInstance.content.applicants) {
+                postInstance.content.applicants = [];
+            }
+        }
+
+        return postInstance;
+    });
+};
+
+// Inicializa o carga todos los datos al comienzo de la aplicación.
+const initializeData = () => {
+    loadData();      // 1. Carga los datos (objetos planos).
+    rehydrateData(); // 2. Restaura las instancias de clase Post (corrige el error "undefined").
+
+    // Si no existen usuarios (es la primera vez que se ejecuta la app):
     if (users.length === 0) {
+        // Inicialización de los 3 usuarios fijos con contraseña hasheada
         users = [
-            // Las contraseñas se guardan hasheadas
             { id: 1, name: 'Omar Acosta', email: 'omar@mail.com', password: simpleHash('1234') },
             { id: 2, name: 'Juan Calvache', email: 'juan@mail.com', password: simpleHash('1234') },
             { id: 3, name: 'Sara Vélez', email: 'sara@mail.com', password: simpleHash('1234') },
         ];
         
-        // I. Relación Inicial: Amistad bidireccional entre los 3
+        // Configuración de la red de amistad inicial (todos son amigos de todos)
         const allIds = [1, 2, 3];
         userGraph = {};
         for (const id of allIds) {
-            // Cada usuario es amigo de los otros dos (excluyéndose a sí mismo)
-            userGraph[id] = allIds.filter(otherId => otherId !== id); 
+            userGraph[id] = allIds.filter(otherId => otherId !== id);
         }
 
-        // II. Requisito de Inicialización: Lista "Mejores Amigos" por defecto
+        // Creación de la lista predeterminada "Mejores Amigos"
         customLists = {};
         for (const user of users) {
             customLists[user.id] = {};
-            // La lista inicial incluye a sí mismo (para posts de privacidad) y a todos sus amigos
-            customLists[user.id]["Mejores Amigos"] = allIds; 
+            customLists[user.id]["Mejores Amigos"] = allIds;
         }
 
-        saveData(); // Guarda la inicialización en localStorage
+        saveData(); // Guarda la configuración inicial en localStorage.
     }
+    
+    // Si deseas que las publicaciones se borren en cada inicio, descomenta la siguiente sección:
+    /*
+    posts = []; 
+    localStorage.setItem(LS_KEYS.POSTS, JSON.stringify(posts)); 
+    console.log("Publicaciones eliminadas al iniciar la aplicación.");
+    */
 };
 
-/* =========================================================================
-   PARTE I: Diseño y Autenticación Inicial (UI)
-   ========================================================================= */
+/* -------------------------------------------------------------------------
+   II. AUTENTICACIÓN Y VISTAS
+   ------------------------------------------------------------------------- */
 
+// Maneja el intento de inicio de sesión.
 const handleLogin = () => {
     const email = document.getElementById('login-email').value;
     const password = document.getElementById('login-password').value;
     const message = document.getElementById('login-message');
 
-    // Busca un usuario con el email y la contraseña hasheada correspondiente
+    // Busca un usuario que coincida con el email y la contraseña (hasheada).
     const user = users.find(u => u.email === email && u.password === simpleHash(password));
 
     if (user) {
-        currentUser = user; // Establece el usuario activo
-        // Muestra el panel principal y oculta el login
+        currentUser = user; // Establece el usuario como activo.
+        // Cambia la vista de Login al Panel Principal.
         document.getElementById('login-view').style.display = 'none';
         document.getElementById('main-panel-view').style.display = 'block';
         document.getElementById('current-user-info').textContent = currentUser.name;
         
-        // Inicializa todas las vistas del panel principal
+        // Carga la información en la interfaz del panel principal.
         renderFriendsList();
         renderCustomListsManagement();
         renderFeed();
         renderNotifications();
-        
-        // **Observer Pattern Setup**: Suscribe al usuario activo a los posts de sus amigos
+
+        // **Observer Pattern Setup**: Suscribe al usuario para recibir notificaciones de nuevos posts de sus amigos.
         const friendIds = userGraph[currentUser.id] || [];
         friendIds.forEach(friendId => NotificationEngine.subscribe(friendId, currentUser.id, 'new_post'));
     } else {
@@ -123,56 +162,45 @@ const handleLogin = () => {
     }
 };
 
+// Maneja el cierre de sesión.
 const handleLogout = () => {
-    // **Observer Pattern Cleanup**: Desuscribe al usuario de todas las notificaciones antes de salir
+    // **Observer Pattern Cleanup**: Desuscribe al usuario de todas las notificaciones al salir.
     NotificationEngine.unsubscribeAll(currentUser.id); 
 
     currentUser = null;
-    // Oculta el panel principal y muestra el login
+    // Vuelve a la vista de Login.
     document.getElementById('login-view').style.display = 'flex';
     document.getElementById('main-panel-view').style.display = 'none';
 };
 
+// Maneja el intento de registro (simulado).
 const handleRegister = () => {
-    // Requisito: Mantener la funcionalidad de registro para escalabilidad (aunque los usuarios iniciales son fijos)
     alert("La funcionalidad de Registro está habilitada, pero para este ejercicio, use los usuarios predefinidos: omar@mail.com, juan@mail.com, sara@mail.com | Contraseña: 1234.");
 };
 
-/* =========================================================================
-   PARTE III.B: Observer Pattern (Notificaciones)
-   ========================================================================= */
+/* -------------------------------------------------------------------------
+   III. PATRÓN OBSERVER (Notificaciones)
+   ------------------------------------------------------------------------- */
 
 /**
- * NotificationEngine (Sujeto - Subject)
- * Actúa como el concentrador central para la gestión de suscripciones (observadores) y la notificación de eventos.
+ * NotificationEngine (Sujeto / Subject)
+ * Es el centro de mando que gestiona quién escucha (observador) a quién (sujeto) 
+ * y qué evento (notificación) debe enviarse.
  */
 class NotificationEngine {
-    // subscriptions: { subjectId: { eventName: Set<observerId> } }
+    // Almacena las suscripciones: { id_sujeto: { 'evento': Set<id_observador> } }
     static subscriptions = {}; 
-    // notifications: Almacena las notificaciones pendientes para cada usuario
-    // { userId: [ {message, timestamp}, ... ] }
+    // Almacena las notificaciones pendientes para cada usuario: { id_usuario: [ {mensaje, hora}, ... ] }
     static notifications = {}; 
 
-    // Suscribe a un observador (observerId) a un evento (eventName) generado por un sujeto (subjectId)
+    // Añade un observador (usuario) a la lista de escucha de un evento específico de un sujeto (otro usuario/post).
     static subscribe(subjectId, observerId, eventName) {
-        // Inicialización segura de la estructura anidada si no existe
-        if (!this.subscriptions[subjectId]) {
-            this.subscriptions[subjectId] = {};
-        }
-        if (!this.subscriptions[subjectId][eventName]) {
-            this.subscriptions[subjectId][eventName] = new Set(); // Usa Set para evitar duplicados
-        }
+        if (!this.subscriptions[subjectId]) this.subscriptions[subjectId] = {};
+        if (!this.subscriptions[subjectId][eventName]) this.subscriptions[subjectId][eventName] = new Set();
         this.subscriptions[subjectId][eventName].add(observerId);
     }
 
-    // Remueve una suscripción específica
-    static unsubscribe(subjectId, observerId, eventName) {
-        if (this.subscriptions[subjectId] && this.subscriptions[subjectId][eventName]) {
-            this.subscriptions[subjectId][eventName].delete(observerId);
-        }
-    }
-
-    // Remueve un observador de TODAS las suscripciones (utilizado al cerrar sesión)
+    // Elimina a un observador de TODAS las listas (se usa al cerrar sesión).
     static unsubscribeAll(observerId) {
         for (const subjectId in this.subscriptions) {
             for (const eventName in this.subscriptions[subjectId]) {
@@ -181,24 +209,20 @@ class NotificationEngine {
         }
     }
 
-    // Notifica a todos los observadores suscritos a un evento
+    // Notifica a todos los observadores que están suscritos a un evento específico.
     static notify(subjectId, eventName, context) {
         if (this.subscriptions[subjectId] && this.subscriptions[subjectId][eventName]) {
-            // Convierte el Set de IDs a Array para iterar
             const observerIds = Array.from(this.subscriptions[subjectId][eventName]);
 
             for (const observerId of observerIds) {
-                // Genera el mensaje específico para la notificación
                 const message = this.generateNotificationMessage(eventName, context, subjectId, observerId);
 
                 if (message) {
-                    // Almacena la notificación
-                    if (!this.notifications[observerId]) {
-                        this.notifications[observerId] = [];
-                    }
+                    if (!this.notifications[observerId]) this.notifications[observerId] = [];
+                    // Almacena la notificación con su timestamp
                     this.notifications[observerId].push({ message, timestamp: new Date().toLocaleTimeString() });
                     
-                    // Si el observador notificado es el usuario activo, actualiza la UI
+                    // Si el usuario notificado es el que está activo, actualiza la interfaz
                     if (observerId === currentUser.id) {
                         renderNotifications();
                     }
@@ -207,21 +231,17 @@ class NotificationEngine {
         }
     }
 
-    // Genera el texto de la notificación basado en el tipo de evento
+    // Crea el texto de la notificación basado en el tipo de evento.
     static generateNotificationMessage(eventName, context, subjectId, observerId) {
         const subjectName = users.find(u => u.id === subjectId)?.name || 'Un usuario';
-        // 'contextUserName' se refiere a la persona que realiza la acción (ej. el que da el like)
-        const contextUserName = users.find(u => u.id === context.userId)?.name || 'Un amigo'; 
+        const contextUserName = users.find(u => u.id === context.userId)?.name || 'Un amigo';
 
         switch (eventName) {
             case 'new_post':
-                // Notifica al amigo del autor del post (El autor es el subject)
                 return `${subjectName} ha publicado un nuevo contenido.`;
             case 'post_like':
-                // Notifica al autor de la publicación (El autor es el subject)
                 return `${contextUserName} le dio "Like" a tu publicación.`;
             case 'event_apply':
-                // Notifica al autor del evento (El autor es el subject)
                 return `${contextUserName} aplicó para tu evento: "${context.eventTitle}"!`;
             default:
                 return null;
@@ -229,13 +249,13 @@ class NotificationEngine {
     }
 }
 
-// Renderiza las notificaciones en el sidebar derecho
+// Renderiza la lista de notificaciones en el panel lateral.
 const renderNotifications = () => {
     const listEl = document.getElementById('notifications-list');
     listEl.innerHTML = '';
     const userNotifications = NotificationEngine.notifications[currentUser.id] || [];
 
-    // Muestra las 5 últimas notificaciones en orden cronológico inverso
+    // Muestra las últimas 5 notificaciones
     userNotifications.slice(-5).reverse().forEach(notif => { 
         const li = document.createElement('div');
         li.className = 'card'
@@ -249,60 +269,54 @@ const renderNotifications = () => {
     }
 };
 
-/* =========================================================================
-   PARTE III.A: Strategy Pattern (Visibilidad del Post)
-   ========================================================================= */
+/* -------------------------------------------------------------------------
+   IV. PATRÓN STRATEGY (Visibilidad) y Factory (Contenido)
+   ------------------------------------------------------------------------- */
 
-/** Estrategia Base (Contexto del Strategy) */
+// --- Clases Strategy (Estrategias de Visibilidad) ---
+
+/** Strategy Base: Define el contrato. */
 class VisibilityStrategy {
-    // Método que debe ser implementado por cada estrategia concreta
-    canBeSeenBy(post, viewerId) { 
+    // Este método debe decir SI o NO puede ver el post el usuario (viewerId).
+    canBeSeenBy(post, viewerId) {
         throw new Error("Método 'canBeSeenBy' debe ser implementado.");
     }
 }
 
-/** 1. PublicStrategy: Siempre visible para cualquiera. */
+/** Estrategia 1: Público - cualquiera lo ve. */
 class PublicStrategy extends VisibilityStrategy {
-    canBeSeenBy(post, viewerId) {
-        return true;
-    }
+    canBeSeenBy(post, viewerId) { return true; }
 }
 
-/** 2. FriendsOnlyStrategy: Visible solo para el autor o sus amigos. */
+/** Estrategia 2: Sólo Amigos - solo lo ven amigos o el autor. */
 class FriendsOnlyStrategy extends VisibilityStrategy {
     canBeSeenBy(post, viewerId) {
-        // Regla: El propio autor siempre puede ver su post
-        if (post.authorId === viewerId) return true; 
-        // Verifica si viewerId es amigo del autor (usando el userGraph)
+        if (post.authorId === viewerId) return true; // El autor siempre ve su post
         const authorFriends = userGraph[post.authorId] || [];
-        return authorFriends.includes(viewerId);
+        return authorFriends.includes(viewerId); // ¿Es amigo del autor?
     }
 }
 
-/** 3. CustomListStrategy: Visible solo para el autor o miembros de una lista específica. */
+/** Estrategia 3: Lista Personalizada - solo lo ven miembros de la lista o el autor. */
 class CustomListStrategy extends VisibilityStrategy {
     canBeSeenBy(post, viewerId) {
-        // Regla: El propio autor siempre puede ver su post
-        if (post.authorId === viewerId) return true;
-        
+        if (post.authorId === viewerId) return true; // El autor siempre ve su post
         const userLists = customLists[post.authorId];
-        // post.visibilityContext almacena el nombre de la lista personalizada elegida
-        const listName = post.visibilityContext; 
-        const allowedList = userLists?.[listName] || [];
-        
-        // Verifica si viewerId está incluido en esa lista específica
-        return allowedList.includes(viewerId);
+        // Busca la lista específica guardada en post.visibilityContext
+        const allowedList = userLists?.[post.visibilityContext] || [];
+        return allowedList.includes(viewerId); // ¿Está en la lista permitida?
     }
 }
 
-// Mapa que asocia el nombre de la estrategia con su instancia
+// Mapeo: Asocia el nombre de la estrategia con la instancia de su clase.
 const strategyMap = {
     PublicStrategy: new PublicStrategy(),
     FriendsOnlyStrategy: new FriendsOnlyStrategy(),
     CustomListStrategy: new CustomListStrategy(),
 };
 
-/** Contexto: Clase Post */
+// --- Clase Post (Contexto del Strategy) ---
+
 class Post {
     constructor(id, authorId, content, type, visibilityStrategyName, visibilityContext = null) {
         this.id = id;
@@ -312,123 +326,99 @@ class Post {
         this.likes = []; 
         this.commentsCount = 0;
         this.createdAt = Date.now();
-        
-        // Strategy Pattern: Almacena la estrategia elegida por el usuario
-        this.visibilityStrategyName = visibilityStrategyName;
-        // Almacena el nombre de la lista si la estrategia es CustomListStrategy
-        this.visibilityContext = visibilityContext; 
+        this.visibilityStrategyName = visibilityStrategyName; // Nombre de la estrategia
+        this.visibilityContext = visibilityContext;           // Nombre de la lista (si aplica)
     }
 
+    // Getter para obtener el nombre del autor a partir del ID.
     get authorName() {
         return users.find(u => u.id === this.authorId)?.name || 'Usuario Desconocido';
     }
 
-    // Delegación: El Post (Contexto) delega la verificación de visibilidad a la Estrategia (Strategy)
+    // Delegación: El Post delega la lógica de visibilidad a la estrategia seleccionada.
     canBeSeenBy(viewerId) {
         const strategy = strategyMap[this.visibilityStrategyName];
         if (!strategy) return false;
-        // Llama al método de la estrategia concreta
-        return strategy.canBeSeenBy(this, viewerId); 
+        return strategy.canBeSeenBy(this, viewerId);
     }
 }
 
+// --- Content Factory (Patrón Factory) ---
 
-/* =========================================================================
-   PARTE II.2: Módulo de Publicación (Factory Pattern)
-   ========================================================================= */
+// Clase para contenido de Eventos (el producto más complejo).
+class EventContent {
+    constructor(title, description) {
+        this.title = title;
+        this.description = description;
+        this.applicants = []; // Usuarios inscritos
+        this.isEvent = true;  // Bandera para identificarlo fácilmente
+    }
+}
 
-/** ContentFactory (Factory Pattern) */
-// Se encarga de crear el objeto de contenido específico (producto) basado en el tipo solicitado.
+/** Factory: Encargado de crear el objeto de contenido correcto según el tipo. */
 class ContentFactory {
     static createContent(type, data) {
         switch (type) {
             case 'TextContent':
-                return { text: data.text };
+                return { text: data.text }; // Objeto simple
             case 'ImageContent':
-                // Simulación de imagen (solo texto)
-                return { text: `[🖼️ Imagen: ${data.text}]` }; 
+                return { text: `[🖼️ Imagen: ${data.text}]` }; // Objeto simple (simulado)
             case 'EventContent':
-                // Crea una instancia de la clase EventContent
-                return new EventContent(data.eventTitle, data.text); 
+                // Devuelve una INSTANCIA de la clase EventContent
+                return new EventContent(data.eventTitle, data.text);
             default:
                 throw new Error("Tipo de contenido desconocido.");
         }
     }
 }
 
-// Clase específica para contenido de Evento
-class EventContent {
-    constructor(title, description) {
-        this.title = title;
-        this.description = description;
-        this.applicants = []; // Almacena IDs de usuarios inscritos
-        this.isEvent = true; // Flag para fácil identificación en el renderizado
-    }
-}
-
-// Maneja la creación y publicación de un nuevo post
+// Función que se llama al pulsar "Publicar"
 const handleCreatePost = () => {
     if (!currentUser) return;
 
-    // 1. Obtiene datos de la UI
+    // Obtener todos los datos de los campos de publicación
     const contentText = document.getElementById('post-content-input').value;
     const postType = document.getElementById('post-type-select').value;
     const eventTitle = document.getElementById('event-title-input').value;
     const visibilityStrategyName = document.getElementById('post-visibility-select').value;
     const customListName = document.getElementById('post-custom-list-select').value;
 
-    if (!contentText) {
-        alert("El contenido de la publicación no puede estar vacío.");
-        return;
-    }
-
+    if (!contentText) { alert("El contenido no puede estar vacío."); return; }
+    
     let contentData = { text: contentText };
     if (postType === 'EventContent') {
-        if (!eventTitle) {
-            alert("El evento requiere un título.");
-            return;
-        }
+        if (!eventTitle) { alert("El evento requiere un título."); return; }
         contentData.eventTitle = eventTitle;
     }
 
     try {
-        // 2. Factory Pattern: Crea el contenido específico
+        // Factory Pattern: Crea el contenido (Text, Image o Event)
         const content = ContentFactory.createContent(postType, contentData);
         
-        // 3. Strategy Pattern Setup: Determina el contexto de visibilidad
+        // Strategy Pattern: Configura la visibilidad
         let visibilityContext = null;
         if (visibilityStrategyName === 'CustomListStrategy') {
             visibilityContext = customListName;
-            if (!visibilityContext) {
-                 alert("Debe seleccionar una lista personalizada para esta estrategia.");
-                 return;
-            }
+            if (!visibilityContext) { alert("Debe seleccionar una lista personalizada."); return; }
         }
 
-        // 4. Crea el objeto Post
+        // Crea la nueva instancia de Post
         const newPostId = posts.length > 0 ? Math.max(...posts.map(p => p.id)) + 1 : 1;
         const newPost = new Post(
-            newPostId,
-            currentUser.id,
-            content,
-            postType,
-            visibilityStrategyName,
-            visibilityContext
+            newPostId, currentUser.id, content, postType, visibilityStrategyName, visibilityContext
         );
 
         posts.push(newPost);
         saveData();
 
-        // 5. Observer Pattern: Notifica a los amigos del autor (new_post)
+        // Observer Pattern: Notifica a los amigos si el post es visible para ellos
         const friendIds = userGraph[currentUser.id] || [];
         friendIds.forEach(friendId => {
-            // Solo notificar si el post es visible para el amigo (aplica la Strategy)
             if (newPost.canBeSeenBy(friendId)) {
                 NotificationEngine.notify(currentUser.id, 'new_post', { postId: newPostId });
             }
         });
 
-        // 6. Limpia y re-renderiza
         document.getElementById('post-content-input').value = '';
         document.getElementById('event-title-input').value = '';
         renderFeed();
@@ -437,7 +427,7 @@ const handleCreatePost = () => {
     }
 };
 
-// Toggle de UI para mostrar/ocultar campos según el tipo de publicación
+// Lógica para mostrar/ocultar campos en la interfaz (UI) según el tipo de post.
 document.getElementById('post-type-select').addEventListener('change', (e) => {
     const isEvent = e.target.value === 'EventContent';
     document.getElementById('event-title-input').style.display = isEvent ? 'block' : 'none';
@@ -448,50 +438,45 @@ document.getElementById('post-visibility-select').addEventListener('change', (e)
     document.getElementById('post-custom-list-select').style.display = isCustomList ? 'block' : 'none';
 });
 
-/* =========================================================================
-   PARTE III.C: Facade Pattern (Algoritmo de Feed)
-   ========================================================================= */
+/* -------------------------------------------------------------------------
+   V. PATRÓN FACADE (Algoritmo de Feed) y Renderizado
+   ------------------------------------------------------------------------- */
 
-/** FeedAlgorithmFacade (Facade Pattern) */
-// Es una interfaz simplificada (Facade) que oculta la complejidad del algoritmo de feed (filtrado, estrategia y ordenamiento).
+/** FeedAlgorithmFacade (Fachada) */
+// Simplifica el complejo proceso de generar el feed, ocultando las etapas de filtrado y ordenamiento.
 class FeedAlgorithmFacade {
     static generateFeed(currentUserId) {
         const friendIds = userGraph[currentUserId] || [];
-        // IDs de posts permitidos: el usuario actual y sus amigos
-        const allowedAuthorIds = [currentUserId, ...friendIds]; 
+        // Define quiénes son los autores de publicaciones relevantes: el usuario y sus amigos.
+        const allowedAuthorIds = [currentUserId, ...friendIds];
         
-        // 1. Filtrar por Amistad: Obtiene solo posts del usuario y sus amigos
+        // 1. Filtrar por Amistad: Solo posts de autores relevantes.
         const allRelevantPosts = posts.filter(post => allowedAuthorIds.includes(post.authorId));
 
-        // 2. Filtrar por Privacidad (Strategy Pattern: canBeSeenBy)
+        // 2. Filtrar por Privacidad: Usa el método 'canBeSeenBy' del Strategy Pattern.
         const visiblePosts = allRelevantPosts.filter(post => {
-            // Creamos un objeto Post temporal para acceder al método canBeSeenBy
-            const postObj = new Post(
-                post.id, post.authorId, post.content, post.type, 
-                post.visibilityStrategyName, post.visibilityContext
-            );
-            // Delega la lógica de privacidad a la estrategia del post
-            return postObj.canBeSeenBy(currentUserId); 
+            // Como re-hidratamos los posts, podemos llamar directamente al método de la instancia.
+            return post.canBeSeenBy(currentUserId);
         });
 
-        // 3. Ordenar por Relevancia: Relevance Score = likes + comments * 2
+        // 3. Ordenar por Relevancia: (Likes + Comentarios * 2) en orden descendente.
         visiblePosts.sort((a, b) => {
             const scoreA = a.likes.length + a.commentsCount * 2;
             const scoreB = b.likes.length + b.commentsCount * 2;
-            return scoreB - scoreA; // Orden descendente (mayor score primero)
+            return scoreB - scoreA; // Ordena del más relevante al menos.
         });
         
         return visiblePosts;
     }
 }
 
-// Renderizar el Feed (UI)
+// Renderiza todas las publicaciones en el área del feed.
 const renderFeed = () => {
     if (!currentUser) return;
     const feedEl = document.getElementById('posts-feed');
     feedEl.innerHTML = '';
 
-    // Llama al Facade para obtener el feed ya filtrado y ordenado
+    // Llama al Facade para obtener la lista final de posts a mostrar
     const feedPosts = FeedAlgorithmFacade.generateFeed(currentUser.id);
 
     feedPosts.forEach(post => {
@@ -501,34 +486,34 @@ const renderFeed = () => {
         let contentDisplay = post.content.text;
         let eventControls = '';
         
-        // Lógica de renderizado específica para EventContent
+        // Lógica para mostrar eventos
         if (post.type === 'EventContent' && post.content.isEvent) {
             contentDisplay = `
                 <h4>🎉 EVENTO: ${post.content.title}</h4>
                 <p>Descripción: ${post.content.description}</p>
             `;
-            // Asegura que el array de applicants esté cargado
             const eventContent = post.content;
             const isApplied = eventContent.applicants.includes(currentUser.id);
 
-            // Muestra el botón de "Aplicar" si no es el autor
             if (post.authorId !== currentUser.id) {
+                // Botón para aplicar/desapuntar si no es el autor
                 eventControls = `
                     <button onclick="handleApplyEvent(${post.id}, ${isApplied})">
                         ${isApplied ? '✅ Inscrito' : 'Aplicar/Inscribirse'}
                     </button>
                 `;
             } else {
-                 // Muestra el número de inscritos si es el autor
+                 // Contador de inscritos si es el autor
                  eventControls = `<p>👥 Inscritos: ${eventContent.applicants.length} personas</p>`;
             }
         }
         
         const isLiked = post.likes.includes(currentUser.id);
         
+        // Renderizado del post
         postDiv.innerHTML = `
             <div class="post-header">
-                ${post.authorName} (${new Date(post.createdAt).toLocaleDateString()})
+                <strong>${post.authorName}</strong> (${new Date(post.createdAt).toLocaleDateString()})
                 <span style="font-size: small; color: gray;">[Visibilidad: ${post.visibilityStrategyName.replace('Strategy', '')}]</span>
             </div>
             <div class="post-body">
@@ -552,9 +537,11 @@ const renderFeed = () => {
     }
 };
 
-/* =========================================================================
-   PARTE II.3: Módulo de Interacción (Engagement)
-   ========================================================================= */
+/* -------------------------------------------------------------------------
+   VI. MÓDULO SOCIAL Y DE INTERACCIÓN
+   ------------------------------------------------------------------------- */
+
+// --- Interacción (Likes/Comments/Eventos) ---
 
 const handleLikePost = (postId) => {
     const post = posts.find(p => p.id === postId);
@@ -564,33 +551,32 @@ const handleLikePost = (postId) => {
     const isLiked = post.likes.includes(userId);
 
     if (isLiked) {
-        post.likes = post.likes.filter(id => id !== userId); // Quitar like
+        post.likes = post.likes.filter(id => id !== userId); // Quita el like
     } else {
-        post.likes.push(userId); // Añadir like
+        post.likes.push(userId); // Añade el like
         
-        // Observer Pattern: Notificar al autor del post (post_like)
-        if (post.authorId !== userId) { // No te notificas a ti mismo
+        // Observer Pattern: Notificar al autor del post sobre el like.
+        if (post.authorId !== userId) {
             NotificationEngine.notify(post.authorId, 'post_like', { userId: userId, postId: postId });
         }
     }
 
     saveData();
-    renderFeed(); // Re-renderizar para actualizar el contador y el icono
+    renderFeed();
 };
 
 const handleCommentPost = (postId) => {
     const post = posts.find(p => p.id === postId);
     if (!post) return;
     
-    // Simulación de "Comment" (solo incrementa un contador)
+    // Simulación: solo incrementa un contador
     post.commentsCount += 1;
     alert(`Comentario añadido a post #${postId}. Contador: ${post.commentsCount}`);
 
     saveData();
-    renderFeed(); // Re-renderizar para actualizar el contador
+    renderFeed();
 };
 
-// Maneja la inscripción/aplicación a un EventContent
 const handleApplyEvent = (postId, isApplied) => {
     const postIndex = posts.findIndex(p => p.id === postId);
     if (postIndex === -1 || posts[postIndex].type !== 'EventContent') return;
@@ -598,20 +584,17 @@ const handleApplyEvent = (postId, isApplied) => {
     const post = posts[postIndex];
     const userId = currentUser.id;
     
-    // Asegura la existencia del array de applicants
     if (!post.content.applicants) {
         post.content.applicants = [];
     }
     
     if (isApplied) {
-        // Cancelar inscripción
         post.content.applicants = post.content.applicants.filter(id => id !== userId);
         alert("Inscripción cancelada.");
     } else {
-        // Inscribirse
         post.content.applicants.push(userId);
         
-        // Observer Pattern: Notificar al autor del evento (event_apply)
+        // Observer Pattern: Notificar al autor del evento sobre la nueva aplicación.
         NotificationEngine.notify(post.authorId, 'event_apply', { 
             userId: userId, 
             eventTitle: post.content.title 
@@ -620,23 +603,19 @@ const handleApplyEvent = (postId, isApplied) => {
         alert("¡Te has inscrito al evento!");
     }
 
-    // El post debe ser actualizado en el array global para guardarlo
     posts[postIndex] = post; 
     saveData();
     renderFeed();
 };
 
-/* =========================================================================
-   PARTE II.1: Módulo Social y Listas
-   ========================================================================= */
+// --- Gestión de Amigos ---
 
-// Renderiza la lista de amigos y los botones de acción (Agregar/Eliminar)
+// Renderiza la lista de usuarios y los botones Agregar/Eliminar Amigo.
 const renderFriendsList = () => {
     if (!currentUser) return;
     const listEl = document.getElementById('friends-list');
     listEl.innerHTML = '';
     
-    // Obtiene todos los otros usuarios
     const allUserIds = users.map(u => u.id).filter(id => id !== currentUser.id);
     const friendIds = userGraph[currentUser.id] || [];
 
@@ -647,15 +626,19 @@ const renderFriendsList = () => {
         const isFriend = friendIds.includes(otherId);
         const buttonText = isFriend ? 'Eliminar Amigo' : 'Agregar Amigo';
         const buttonAction = isFriend ? 'handleRemoveFriend' : 'handleAddFriend';
+        const buttonColor = isFriend ? 'red' : 'green';
 
-        // ... lógica para crear el div y el botón ...
         const div = document.createElement('div');
-        // ... (código de UI)
+        div.style.display = 'flex';
+        div.style.justifyContent = 'space-between';
+        div.style.alignItems = 'center';
+        div.style.padding = '5px 0';
+        
         div.innerHTML = `
             <span>${otherUser.name}</span>
             <button 
                 onclick="${buttonAction}(${otherId})" 
-                style="background-color: ${isFriend ? 'red' : 'green'}; color: white; border: none; padding: 5px; border-radius: 4px;">
+                style="background-color: ${buttonColor}; color: white; border: none; padding: 5px; border-radius: 4px;">
                 ${buttonText}
             </button>
         `;
@@ -663,27 +646,25 @@ const renderFriendsList = () => {
     });
 };
 
-// Lógica central para modificar la amistad (bidireccional)
+// Lógica central para modificar la amistad (bidireccional) y gestionar las suscripciones (Observer).
 const updateFriendship = (id1, id2, action) => {
-    // Inicialización del grafo si no existe
     if (!userGraph[id1]) userGraph[id1] = [];
     if (!userGraph[id2]) userGraph[id2] = [];
 
     if (action === 'add') {
-        // Añadir bidireccionalmente
+        // Añadir amistad bidireccional
         if (!userGraph[id1].includes(id2)) userGraph[id1].push(id2);
         if (!userGraph[id2].includes(id1)) userGraph[id2].push(id1);
         
-        // Observer Pattern: Suscribir a ambos a los posts del otro
+        // Observer: Suscribir a ambos a los nuevos posts del otro.
         NotificationEngine.subscribe(id2, id1, 'new_post');
         NotificationEngine.subscribe(id1, id2, 'new_post');
-        
     } else if (action === 'remove') {
-        // Eliminar bidireccionalmente
+        // Eliminar amistad bidireccional
         userGraph[id1] = userGraph[id1].filter(id => id !== id2);
         userGraph[id2] = userGraph[id2].filter(id => id !== id1);
         
-        // Observer Pattern: Desuscribir a ambos
+        // Observer: Desuscribir a ambos.
         NotificationEngine.unsubscribe(id2, id1, 'new_post');
         NotificationEngine.unsubscribe(id1, id2, 'new_post');
     }
@@ -694,7 +675,7 @@ const handleAddFriend = (friendId) => {
     saveData();
     renderFriendsList();
     renderCustomListsSelect();
-    renderFeed(); // Actualiza el feed ya que posts de este amigo pueden ser visibles
+    renderFeed();
 };
 
 const handleRemoveFriend = (friendId) => {
@@ -702,18 +683,17 @@ const handleRemoveFriend = (friendId) => {
     saveData();
     renderFriendsList();
     renderCustomListsSelect();
-    renderFeed(); // Actualiza el feed ya que posts de este ex-amigo podrían desaparecer
+    renderFeed();
 };
 
 // --- Gestión de Listas Personalizadas ---
 
-// Renderiza la interfaz de gestión de listas (creación, miembros, eliminación)
+// Renderiza la interfaz para crear y modificar listas.
 const renderCustomListsManagement = () => {
     if (!currentUser) return;
     const listManagementEl = document.getElementById('custom-lists-management');
     listManagementEl.innerHTML = '';
     
-    // Garantiza que la estructura de listas exista para el usuario activo
     if (!customLists[currentUser.id]) {
         customLists[currentUser.id] = {};
     }
@@ -721,30 +701,32 @@ const renderCustomListsManagement = () => {
     const userLists = customLists[currentUser.id];
 
     for (const listName in userLists) {
-        // ... (código de UI para la tarjeta de lista)
         const listDiv = document.createElement('div');
+        listDiv.className = 'card';
+        listDiv.style.padding = '10px';
+        listDiv.style.marginBottom = '10px';
+        
         listDiv.innerHTML = `
             <strong>${listName}</strong> 
             <button onclick="handleRemoveCustomList('${listName}')" style="float: right; background-color: red; color: white; border: none; padding: 3px 5px; border-radius: 4px;">X</button>
             <div id="list-members-${listName.replace(/\s/g, '_')}"></div>
         `;
         listManagementEl.appendChild(listDiv);
-        // Llama a la función para renderizar los miembros/botones de la lista
         renderListMembers(listName, userLists[listName]);
     }
     
-    // Es crucial actualizar este select para que la creación de posts funcione
+    // Es crucial actualizar el selector de listas para el formulario de publicación.
     renderCustomListsSelect(); 
 };
 
-// Renderiza los botones para añadir/quitar amigos a una lista específica
+// Renderiza los botones para añadir/quitar amigos de una lista específica.
 const renderListMembers = (listName, memberIds) => {
     const containerId = `list-members-${listName.replace(/\s/g, '_')}`;
     const container = document.getElementById(containerId);
     if (!container) return;
     container.innerHTML = 'Miembros: ';
     
-    // Los miembros potenciales son el usuario activo y sus amigos
+    // Miembros potenciales: el usuario actual y sus amigos.
     const allFriends = userGraph[currentUser.id] || [];
     const potentialMembers = [currentUser.id, ...allFriends];
 
@@ -754,9 +736,11 @@ const renderListMembers = (listName, memberIds) => {
         
         const isMember = memberIds.includes(memberId);
         
-        // ... (código de UI para los botones de miembro)
         const button = document.createElement('button');
         button.textContent = isMember ? `${memberUser.name} (Quitar)` : `${memberUser.name} (Añadir)`;
+        button.style.backgroundColor = isMember ? 'orange' : 'skyblue';
+        button.style.color = 'white';
+        // ... (Estilos de botón)
         button.onclick = () => handleToggleListMember(listName, memberId, isMember);
         
         container.appendChild(button);
@@ -765,12 +749,13 @@ const renderListMembers = (listName, memberIds) => {
 
 const handleCreateCustomList = () => {
     const listName = document.getElementById('new-list-name').value.trim();
-    // ... (validaciones)
+    if (!listName) { alert("El nombre de la lista no puede estar vacío."); return; }
+    if (customLists[currentUser.id]?.[listName]) { alert("Ya existe una lista con ese nombre."); return; }
     
     if (!customLists[currentUser.id]) {
         customLists[currentUser.id] = {};
     }
-    // Inicializa la nueva lista incluyéndose a sí mismo
+    // Inicializa la lista incluyéndose a sí mismo
     customLists[currentUser.id][listName] = [currentUser.id]; 
     
     saveData();
@@ -779,15 +764,15 @@ const handleCreateCustomList = () => {
 };
 
 const handleRemoveCustomList = (listName) => {
-    // Requisito: No se puede eliminar la lista inicial
     if (listName === "Mejores Amigos") {
         alert("La lista 'Mejores Amigos' es predeterminada y no puede ser eliminada.");
         return;
     }
-    // ... (lógica de eliminación)
-    delete customLists[currentUser.id][listName];
-    saveData();
-    renderCustomListsManagement();
+    if (confirm(`¿Estás seguro de que quieres eliminar la lista "${listName}"?`)) {
+        delete customLists[currentUser.id][listName];
+        saveData();
+        renderCustomListsManagement();
+    }
 };
 
 const handleToggleListMember = (listName, memberId, isMember) => {
@@ -795,7 +780,6 @@ const handleToggleListMember = (listName, memberId, isMember) => {
     if (!list) return;
 
     if (isMember) {
-        // Restricción: No se puede quitar el usuario de su propia lista
         if (memberId === currentUser.id) {
              alert("No puedes quitarte a ti mismo de tu propia lista.");
              return;
@@ -807,10 +791,10 @@ const handleToggleListMember = (listName, memberId, isMember) => {
 
     saveData();
     renderCustomListsManagement(); 
-    renderFeed(); // El cambio de miembro podría afectar la visibilidad de posts
+    renderFeed();
 };
 
-// Renderiza el selector de listas para el formulario de publicación
+// Renderiza las opciones de listas para el selector de privacidad del formulario de publicación.
 const renderCustomListsSelect = () => {
     const selectEl = document.getElementById('post-custom-list-select');
     selectEl.innerHTML = '';
@@ -826,16 +810,16 @@ const renderCustomListsSelect = () => {
 };
 
 
-/* =========================================================================
-   INICIALIZACIÓN DE LA APLICACIÓN
-   ========================================================================= */
+/* -------------------------------------------------------------------------
+   VII. INICIALIZACIÓN DE LA APLICACIÓN
+   ------------------------------------------------------------------------- */
 
-// Carga los datos y establece los valores iniciales (Usuarios, Amistades, Listas)
+// Punto de entrada: Inicia todo el proceso.
 initializeData();
 
-// Lógica de arranque: Verifica si ya hay un usuario logueado en la sesión anterior
+// Verifica si hay un usuario logueado al cargar la página (ej. si no cerró sesión)
 if (currentUser) {
-    // Muestra el panel principal y renderiza los componentes
+    // Si hay usuario, muestra el panel principal y renderiza todo.
     document.getElementById('login-view').style.display = 'none';
     document.getElementById('main-panel-view').style.display = 'block';
     document.getElementById('current-user-info').textContent = currentUser.name;
@@ -845,12 +829,11 @@ if (currentUser) {
     renderFeed();
     renderNotifications();
     
-    // **Restablece las suscripciones del Observer** al cargar la sesión
+    // Restablecer suscripciones del Observer (necesario si se recarga la página)
     const friendIds = userGraph[currentUser.id] || [];
     friendIds.forEach(friendId => NotificationEngine.subscribe(friendId, currentUser.id, 'new_post'));
-
 } else {
-    // Muestra la vista de login
+    // Si no hay usuario, muestra la vista de login.
     document.getElementById('login-view').style.display = 'flex';
     document.getElementById('main-panel-view').style.display = 'none';
 }
